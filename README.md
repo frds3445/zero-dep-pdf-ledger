@@ -1,30 +1,30 @@
 # zero-dep-pdf-ledger
 
-Zero-dependency TypeScript toolkit for parsing compressed PDF financial statements, computing float-safe integer-cents ledgers, and sealing documents with Crockford Base32 HMAC codes across Edge Workers, browsers, and Node.js.
+[![CI](https://github.com/frds3445/zero-dep-pdf-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/frds3445/zero-dep-pdf-ledger/actions/workflows/ci.yml)
 
-## Capabilities
+Zero-dependency TypeScript library using native Web Streams (`DecompressionStream`), integer-cents financial ledger arithmetic, and Crockford Base32 HMAC-SHA256 document sealing.
 
-1. **Web Standard PDF `/FlateDecode` Extractor (`src/pdf-stream-extractor.ts`):** Slices binary PDF buffers with byte-exact Latin-1 offsets, inflates `/FlateDecode` streams via native `DecompressionStream("deflate")`, decodes octal/escape literals, and reconstructs two-column `(x, y)` rows cleanly.
-2. **Integer-Cents Accounting & Statement Delta Engine (`src/integer-ledger.ts`):** Computes settled balances, skips already-materialized installment cycles to prevent double-counted credit limit locks, and produces idempotent portfolio reconciliation diffs (`added`, `updated`, `unchangedCount`, `removedIds`).
-3. **Crockford Base32 Integrity Sealing (`src/document-seal.ts`):** Signs canonical document metadata using Web Crypto `HMAC-SHA256` and formats human-typable `XXXX-XXXX-XXXX` codes excluding ambiguous glyphs (`0`, `O`, `1`, `I`, `L`).
+## Components and Security Controls
 
-## System Context (C4 Level 1)
+| Module | File | Enforcement |
+| :--- | :--- | :--- |
+| Bounded PDF inflate parser | `src/pdf-stream-extractor.ts` | Streams zlib `/FlateDecode` buffers through native `DecompressionStream("deflate")` via an explicit reader loop capped at 8 MiB decompressed output (CWE-409 amplification defense) |
+| Length-prefixed HMAC seal | `src/document-seal.ts` | Encodes field byte lengths in `canonicalizePayload` prior to Web Crypto HMAC-SHA256 signing and applies unbiased rejection sampling (`byte < 248`) over 32-symbol Crockford Base32 output |
+| Integer-cents account ledger | `src/integer-ledger.ts` | Represents balances exclusively in non-negative safe integer cents, eliminating IEEE-754 floating-point drift across transfers and reconciliation totals |
 
-```mermaid
-flowchart LR
-  Input["Raw PDF Bytes / Ledger Rows"] -->|"Latin-1 + DecompressionStream"| Parser["PDF Stream Extractor"]
-  Parser -->|"Positioned Rows"| Ledger["Integer-Cents Ledger & Diff"]
-  Ledger -->|"Canonical Metadata + Nonce"| Seal["Web Crypto HMAC-SHA256 Seal"]
-```
-
-## Quickstart
+## Verification
 
 ```bash
-npm run test
+npm install
+npm test
 ```
 
-## Documentation Map (Diataxis)
+`tests/pdf-ledger.test.mjs` compiles strict TypeScript (`ES2022` / `NodeNext`) and runs 5 unit tests verifying gzip/deflate stream extraction, rejection of decompression payloads exceeding the byte limit, non-colliding canonical HMAC field boundaries, unbiased 8-character Crockford salt sampling, and integer-cents transfer conservation.
 
-- **Architecture & Precision Guarantees:** [ARCHITECTURE.md](./ARCHITECTURE.md)
-- **Tutorials & Runnable Verification:** [tests/pdf-ledger.test.mjs](./tests/pdf-ledger.test.mjs)
-- **API Reference:** [src/index.ts](./src/index.ts)
+## Operational Boundaries and Non-Goals
+
+`pdf-stream-extractor.ts` extracts deflated object streams and filters standard PDF operator tokens rather than executing JavaScript actions or rendering PostScript CMap font tables; encrypted `/Encrypt` trailers must be decrypted upstream prior to extraction. Financial totals remain exact up to `Number.MAX_SAFE_INTEGER` cents (`90,071,992,547,409.91`); sovereign clearing batches above 53-bit integer limits require `BigInt` migration.
+
+## Security Policy
+
+Report decompression exhaustion inputs, canonical delimiter collisions, or arithmetic edge cases per [SECURITY.md](SECURITY.md).
