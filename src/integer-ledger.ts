@@ -28,7 +28,14 @@ export interface PortfolioDeltaDiff {
   removedIds: string[];
 }
 
+function assertNonNegativeIntegerCents(amountCents: number, context: string): void {
+  if (!Number.isSafeInteger(amountCents) || amountCents < 0) {
+    throw new RangeError(`${context} must be a non-negative safe integer number of cents.`);
+  }
+}
+
 function resolveTxAccountDelta(tx: LedgerTransaction, accountId: string): number {
+  assertNonNegativeIntegerCents(tx.amountCents, `Transaction ${tx.id} amountCents`);
   if (tx.kind === "income" && tx.accountId === accountId) return tx.amountCents;
   if (tx.kind === "expense" && tx.accountId === accountId) return -tx.amountCents;
   if (tx.kind !== "transfer") return 0;
@@ -89,6 +96,7 @@ export function sumUnbilledInstallmentsCents(input: {
   const known = input.knownMonths ?? new Set<string>();
   let total = 0;
   for (const item of input.items) {
+    assertNonNegativeIntegerCents(item.amountCents, `Installment ${item.installmentLabel}`);
     const progress = parseInstallmentProgress(item.installmentLabel);
     if (!progress) continue;
     const unbilledMonths = countUnmaterializedMonths({

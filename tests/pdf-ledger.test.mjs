@@ -121,3 +121,53 @@ test("sealDocumentIntegrity generates Crockford Base32 codes and rejects tamperi
     false,
   );
 });
+
+test("extractPdfRows enforces maxInflatedStreamBytes ceiling against decompression bombs", async () => {
+  const repeated = "BT 1 0 0 1 42 710 Tm (REPEATED ENTRY) Tj ET\n".repeat(120);
+  const deflated = await compressDeflateLatin1(repeated);
+  const head = new TextEncoder().encode("1 0 obj << /Filter /FlateDecode /Length 99 >>\nstream\n");
+  const tail = new TextEncoder().encode("\nendstream\nendobj\n");
+  const pdf = new Uint8Array(head.length + deflated.length + tail.length);
+  pdf.set(head, 0);
+  pdf.set(deflated, head.length);
+  pdf.set(tail, head.length + deflated.length);
+
+  await assert.rejects(
+    () => extractPdfRows(pdf, { maxInflatedStreamBytes: 512 }),
+    /exceeds 512 byte budget/,
+  );
+});
+
+test("length-prefixed seals resist field collision and ledger rejects non-integer cents", async () => {
+  const secretKey = "pdf-ledger-seal-test-secret-2026";
+  const a = await sealDocumentIntegrity({
+    documentId: "A|B",
+    tenantScope: "C",
+    subjectRef: "CLIENT",
+    totalCents: 1000,
+    issuedAtIso: "2026-12-16T20:00:00Z",
+    secretKey,
+    nonceHex: "0011223344556677",
+  });
+  const b = await sealDocumentIntegrity({
+    documentId: "A",
+    tenantScope: "B|C",
+    subjectRef: "CLIENT",
+    totalCents: 1000,
+    issuedAtIso: "2026-12-16T20:00:00Z",
+    secretKey,
+    nonceHex: "0011223344556677",
+  });
+  assert.notEqual(a.digestHex, b.digestHex);
+
+  assert.throws(
+    () =>
+      computeSettledAccountDelta({
+        accountId: "checking",
+        transactions: [
+          { id: "bad", accountId: "checking", kind: "income", status: "paid", amountCents: 10.5 },
+        ],
+      }),
+    /non-negative safe integer/,
+  );
+});

@@ -22,6 +22,11 @@ interface RawPdfStreamSlice {
   body: Uint8Array;
 }
 
+export interface ExtractPdfOptions {
+  maxInflatedStreamBytes?: number;
+}
+
+const DEFAULT_MAX_INFLATED_BYTES = 8 * 1024 * 1024;
 const RIGHT_COLUMN_X_THRESHOLD = 295;
 const SAME_ROW_Y_TOLERANCE = 1.6;
 
@@ -48,35 +53,66 @@ function stripTrailingLineBreak(bytes: Uint8Array, endPos: number): number {
   return prev === 10 && bytes[endPos - 2] === 13 ? endPos - 2 : endPos - 1;
 }
 
-async function inflateZlibBytes(compressed: Uint8Array): Promise<Uint8Array | null> {
+async function readBoundedStreamBytes(ctx: {
+  stream: ReadableStream<Uint8Array>;
+  maxBytes: number;
+}): Promise<Uint8Array> {
+  const reader = ctx.stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > ctx.maxBytes) {
+      await reader.cancel();
+      throw new RangeError(`Inflated PDF stream exceeds ${ctx.maxBytes} byte budget.`);
+    }
+    chunks.push(value);
+  }
+
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function inflateZlibBytes(ctx: {
+  compressed: Uint8Array;
+  maxBytes: number;
+}): Promise<Uint8Array | null> {
   try {
-    const copy = new Uint8Array(compressed.byteLength);
-    copy.set(compressed);
+    const copy = new Uint8Array(ctx.compressed.byteLength);
+    copy.set(ctx.compressed);
     const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream("deflate"));
-    const ab = await new Response(stream).arrayBuffer();
-    return new Uint8Array(ab);
-  } catch {
+    return await readBoundedStreamBytes({ stream, maxBytes: ctx.maxBytes });
+  } catch (err) {
+    if (err instanceof RangeError) throw err;
     return null;
   }
 }
 
-function readStreamSliceAt(
-  pdfBytes: Uint8Array,
-  rawLatin1: string,
-  streamIdx: number,
-): { slice: RawPdfStreamSlice | null; nextCursor: number } {
-  const afterKeyword = streamIdx + 6;
-  const nlLen = leadingNewlineLength(pdfBytes, afterKeyword);
+function readStreamSliceAt(ctx: {
+  pdfBytes: Uint8Array;
+  rawLatin1: string;
+  streamIdx: number;
+}): { slice: RawPdfStreamSlice | null; nextCursor: number } {
+  const afterKeyword = ctx.streamIdx + 6;
+  const nlLen = leadingNewlineLength(ctx.pdfBytes, afterKeyword);
   if (nlLen === 0) return { slice: null, nextCursor: afterKeyword };
 
   const dataStart = afterKeyword + nlLen;
-  const endIdx = rawLatin1.indexOf("endstream", dataStart);
-  if (endIdx === -1) return { slice: null, nextCursor: rawLatin1.length };
+  const endIdx = ctx.rawLatin1.indexOf("endstream", dataStart);
+  if (endIdx === -1) return { slice: null, nextCursor: ctx.rawLatin1.length };
 
-  const header = rawLatin1.slice(Math.max(0, streamIdx - 260), streamIdx);
-  const dataEnd = stripTrailingLineBreak(pdfBytes, endIdx);
+  const header = ctx.rawLatin1.slice(Math.max(0, ctx.streamIdx - 260), ctx.streamIdx);
+  const dataEnd = stripTrailingLineBreak(ctx.pdfBytes, endIdx);
   return {
-    slice: { header, body: pdfBytes.subarray(dataStart, dataEnd) },
+    slice: { header, body: ctx.pdfBytes.subarray(dataStart, dataEnd) },
     nextCursor: endIdx + 9,
   };
 }
@@ -90,7 +126,7 @@ function collectPdfStreams(pdfBytes: Uint8Array): RawPdfStreamSlice[] {
   while (cursor < rawLatin1.length) {
     const streamIdx = rawLatin1.indexOf("stream", cursor);
     if (streamIdx === -1) break;
-    const step = readStreamSliceAt(pdfBytes, rawLatin1, streamIdx);
+    const step = readStreamSliceAt({ pdfBytes, rawLatin1, streamIdx });
     if (step.slice) slices.push(step.slice);
     cursor = step.nextCursor;
   }
@@ -189,7 +225,11 @@ function groupTokensIntoRows(tokens: PdfPositionedToken[]): ReconstructedPdfRow[
   return rows;
 }
 
-export async function extractPdfRows(pdfBytes: Uint8Array): Promise<ReconstructedPdfRow[]> {
+export async function extractPdfRows(
+  pdfBytes: Uint8Array,
+  options: ExtractPdfOptions = {},
+): Promise<ReconstructedPdfRow[]> {
+  const maxBytes = options.maxInflatedStreamBytes ?? DEFAULT_MAX_INFLATED_BYTES;
   const slices = collectPdfStreams(pdfBytes);
   const tokens: PdfPositionedToken[] = [];
   const latin1 = new TextDecoder("latin1");
@@ -198,7 +238,9 @@ export async function extractPdfRows(pdfBytes: Uint8Array): Promise<Reconstructe
     const slice = slices[i];
     if (/\/Image\b|\/DCTDecode\b|\/JPXDecode\b/.test(slice.header)) continue;
     const isFlate = /\/FlateDecode\b/.test(slice.header);
-    const decoded = isFlate ? await inflateZlibBytes(slice.body) : slice.body;
+    const decoded = isFlate
+      ? await inflateZlibBytes({ compressed: slice.body, maxBytes })
+      : slice.body;
     if (!decoded) continue;
     tokens.push(...parseTextBlocksInStream(latin1.decode(decoded), i));
   }
