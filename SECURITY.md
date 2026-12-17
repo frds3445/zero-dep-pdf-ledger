@@ -12,6 +12,6 @@ Only the current tip of the `main` branch receives security updates.
 
 Do not disclose decompression bomb bypasses, integer overflow vectors, biased PRNG/encoding defects, or HMAC forgery inputs in public issues.
 
-Send private reports via GitHub Private Vulnerability Reporting or to `security@kalopsia.me` with reproduction test cases, byte payloads, and affected functions.
+Send private reports via GitHub Private Vulnerability Reporting, `frds3445@gmail.com`, or `security@kalopsia.me` with reproduction test cases, byte payloads, and affected functions.
 
 Acknowledgement is sent within 72 hours, followed by coordinated remediation and unit test verification before advisory publication.
